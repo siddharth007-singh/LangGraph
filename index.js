@@ -63,6 +63,7 @@ async function callModel(state) {
 // Build The Graph (The Agent's Logic)
 const workFlow = new StateGraph(MessagesAnnotation)
     .addNode("Oneagent", callModel)  // Define agent node
+    .addNode("webAgent",webAi)
     .addEdge("__start__", "Oneagent") // Define direction of flow (Start -> Agent)
     .addEdge("Oneagent", "__end__");  // Define direction of flow (Agent -> End)
 
