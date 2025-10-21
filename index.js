@@ -1,9 +1,10 @@
 import * as readline from 'node:readline/promises';
 import { stdin as input, stdout as output } from 'node:process';
-import { MessagesAnnotation, StateGraph } from '@langchain/langgraph';
+import { MessagesAnnotation, StateGraph, Command, MemorySaver } from '@langchain/langgraph';
 import { ChatGroq } from "@langchain/groq";
 import { TavilyClient } from "tavily";
 import dotenv from 'dotenv';
+import { threadId } from 'node:worker_threads';
 
 dotenv.config();
 
@@ -17,16 +18,35 @@ const tavily = new TavilyClient({
  * complie and invoke the graph
 **/
 
+const checkpointer = new MemorySaver();
+
 // ✅ Web search function
-async function webAi(query) {
+async function webAi(state) {
+  const query = state.query || state.messages?.[state.messages.length - 1]?.content;
+
+  if (!query) {
+    return { messages: [{ role: "assistant", content: "No query provided." }] };
+  }
+
   const response = await tavily.search(query);
-  if (!response?.results?.length) return "No results found.";
-  
-  return response.results
+
+  if (!response?.results?.length) {
+    return { messages: [{ role: "assistant", content: "No results found." }] };
+  }
+
+  const finalAnswer = response.results
     .slice(0, 3)
     .map(r => `🔹 ${r.title}\n${r.url}`)
     .join("\n");
+
+  // ✅ Return a valid object
+  return {
+    messages: [
+      { role: "assistant", content: `Here are the top results for "${query}":\n\n${finalAnswer}` }
+    ],
+  };
 }
+
 
 // Initialize the LLM
 const model = new ChatGroq({
@@ -50,8 +70,11 @@ async function callModel(state) {
   const shouldSearch = searchTriggers.some(word => userMessage.includes(word));
 
   if (shouldSearch) {
-    const webData = await webAi(userMessage);
-    return { messages: [{ role: "assistant", content: `🌐 Web Results:\n${webData}` }] };
+    // 🧭 Move to webAgent node
+    return new Command({
+      goto: "webAgent",
+      update: { query: userMessage }  // pass data to webAgent node
+    });
   }
 
   // 🧠 Otherwise fallback to normal LLM
@@ -62,14 +85,14 @@ async function callModel(state) {
 
 // Build The Graph (The Agent's Logic)
 const workFlow = new StateGraph(MessagesAnnotation)
-    .addNode("Oneagent", callModel)  // Define agent node
-    .addNode("webAgent",webAi)
+    .addNode("Oneagent", callModel, {ends:["webAgent", "__end__"]})  // Define agent node
+    .addNode("webAgent",webAi, {ends:["__end__"]}) // Define web search node
     .addEdge("__start__", "Oneagent") // Define direction of flow (Start -> Agent)
     .addEdge("Oneagent", "__end__");  // Define direction of flow (Agent -> End)
 
 
 // Compile the Graph
-const app = workFlow.compile();
+const app = workFlow.compile({checkpointer});
 
 
 async function main() {
@@ -87,7 +110,7 @@ async function main() {
         // Invoke the Graph with user input
         const finalState = await app.invoke({
             messages: [{ role: 'user', content: userInput }]  //yahi hai MessageAnnotation ka use
-        })
+        },{configurable:{thread_id:"1"}})
 
         console.log(`🤖: ${finalState.messages[finalState.messages.length - 1].content}`);
     }
